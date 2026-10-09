@@ -24,6 +24,7 @@ from .settings_tab import SettingsTab
 from .help_tab import HelpTab
 from .about_tab import AboutTab
 from .widgets.header import Header
+from .agent_tab import AgentTab
 
 
 #!/usr/bin/env python
@@ -81,6 +82,7 @@ class MainWindow(QMainWindow):
         self.settings_tab = None
         self.help_tab = None
         self.about_tab = None
+        self.agent_tab = None
 
         self._setup_ui()
 
@@ -140,6 +142,7 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(self.config)
         self.help_tab = HelpTab()
         self.about_tab = AboutTab()
+        self.agent_tab = AgentTab()        
 
         self.tab_widget.addTab(self.tests_tab, "Firewall Tests")
         self.tab_widget.addTab(self.firewall_rules_tab, "Firewall Rules")
@@ -147,6 +150,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(self.settings_tab, "Settings")
         self.tab_widget.addTab(self.help_tab, "Help")
         self.tab_widget.addTab(self.about_tab, "About")
+        self.tab_widget.addTab(self.agent_tab, "Agent Tab")        
 
     def _update_all_hosts(self, is_initial_load=False):
         all_hosts_data = self.container_manager.get_all_containers_data()

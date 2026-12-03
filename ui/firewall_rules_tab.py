@@ -27,6 +27,7 @@ class FirewallRulesTab(QWidget):
         self.config = config
         self.selected_container_id = None
         self.selected_hostname = None
+        self.rules_cache = {}
         self._setup_ui()
         self._on_host_selected()
         self.save_file_path = None
@@ -185,16 +186,26 @@ class FirewallRulesTab(QWidget):
 
         
     def _on_host_selected(self):
+        # 1. Salva o texto do container que estava selecionado antes da troca
+        if self.selected_container_id is not None:
+            self.rules_cache[self.selected_container_id] = self.text_editor_rules.toPlainText()
+
         selected_index = self.combo_hosts.currentIndex()
         is_host_selected = selected_index != -1
         self.btn_retrieve_rules.setEnabled(is_host_selected)
         self.btn_deploy_rules.setEnabled(is_host_selected)
         self.btn_list_rules.setEnabled(is_host_selected)
+
         if is_host_selected:
             self.selected_hostname, self.selected_container_id = self.hosts_data[selected_index]
+            # 2. Restaura o texto salvo desse container (ou string vazia se nunca foi editado)
+            saved_rules = self.rules_cache.get(self.selected_container_id, "")
+            self.text_editor_rules.setPlainText(saved_rules)
         else:
             self.selected_hostname, self.selected_container_id = None, None
-        self.text_editor_rules.clear()
+            self.text_editor_rules.clear()
+
+        #self.text_editor_rules.clear()
         self.log_output.clear()
 
     def _list_rules(self):

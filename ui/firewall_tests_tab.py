@@ -16,6 +16,7 @@ from PyQt5.QtGui import QColor, QBrush
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QEvent
 import time
 from .widgets.loading_bar import LoadingBar
+import re
 
 class TestWorker(QObject):
     """A worker that runs firewall tests in a separate thread."""
@@ -27,49 +28,85 @@ class TestWorker(QObject):
         super().__init__(parent)
         self.test_items = test_items
         self.test_runner = test_runner
-        self.hosts_map = hosts_map 
+        self.hosts_map = hosts_map
         self.is_cancelled = False
-        
+
+    def _resolve_destination(self, dst_text):
+        """Extracts the explicit destination IP and resolves the destination container ID."""
+        dst_text = dst_text.strip()
+        clean_name = dst_text.split(' (')[0].strip()
+
+        # 1. Tenta extrair IP explícito entre parênteses, ex: "server1 (10.0.0.2)"
+        ip_match = re.search(r'\((\d{1,3}(?:\.\d{1,3}){3})\)', dst_text)
+        if ip_match:
+            explicit_ip = ip_match.group(1)
+        # 2. Ou verifica se o próprio campo é um IP direto, ex: "10.0.0.2"
+        elif re.match(r'^\d{1,3}(?:\.\d{1,3}){3}$', dst_text):
+            explicit_ip = dst_text
+        else:
+            explicit_ip = None
+
+        container_id_destination = None
+        fallback_ip = None
+
+        # Busca direta pela chave exata no hosts_map
+        if dst_text in self.hosts_map:
+            container_id_destination = self.hosts_map[dst_text].get('id')
+            fallback_ip = self.hosts_map[dst_text].get('ip')
+
+        # Busca por hostname limpo ou pelo IP explícito nos dados dos hosts
+        if not container_id_destination or not fallback_ip:
+            for data in self.hosts_map.values():
+                all_ips = data.get('ips', [])
+                if (
+                    data.get('hostname') == clean_name
+                    or (explicit_ip and (data.get('ip') == explicit_ip or explicit_ip in all_ips))
+                ):
+                    if not container_id_destination:
+                        container_id_destination = data.get('id')
+                    if not fallback_ip:
+                        fallback_ip = data.get('ip')
+                    break
+
+        destination_ip = explicit_ip or fallback_ip or clean_name
+        return destination_ip, container_id_destination
+
     def run(self):
         """Executes the test items and emits signals for progress and results."""
         total = len(self.test_items)
         for i, item in enumerate(self.test_items):
             if self.is_cancelled:
                 break
-            
-            progress_msg = f"Testing {i+1}/{total}: {item.text(2)} -> {item.text(3)}"
-            self.progress.emit(int(((i + 1) / total) * 100), progress_msg)
 
-            _, container_id, _, dst_hostname, proto, _, dst_port, expected, _, _, _ = [
+            # Usa 'i' (testes já concluídos) para não atingir 100% antes do último acabar
+            progress_msg = f"Testing {i+1}/{total}: {item.text(2)} -> {item.text(3)}"
+            self.progress.emit(int((i / total) * 100), progress_msg)
+
+            _, container_id, _, dst_text, proto, _, dst_port, expected, _, _, _ = [
                 item.text(c) for c in range(item.columnCount())
             ]
-            
-            destination_ip = dst_hostname
-            clean_name = dst_hostname.split(' (')[0].strip()
 
-            container_id_destination = self.hosts_map.get(dst_hostname, {}).get('id')
-            
-            found = False
-            for data in self.hosts_map.values():
-                if data['hostname'] == clean_name:
-                    destination_ip = data['ip']
-                    found = True
-                    break
-            if not found and dst_hostname in self.hosts_map:
-                destination_ip = self.hosts_map[dst_hostname]['ip']
-
+            destination_ip, container_id_destination = self._resolve_destination(dst_text)
             effective_port = "1" if proto.upper() == "ICMP" else dst_port
 
-            _, result_dict = self.test_runner.run_single_test(container_id, destination_ip, proto, effective_port, container_id_destination)
+            _, result_dict = self.test_runner.run_single_test(
+                container_id,
+                destination_ip,
+                proto,
+                effective_port,
+                container_id_destination,
+            )
 
             if self.is_cancelled:
                 break
-            
-            expected_back= "yes" if expected == "Allowed" else "no"
+
+            expected_back = "yes" if expected == "Allowed" else "no"
             analysis, tag = self.test_runner.analyze_test_result(expected_back, result_dict)
             self.item_tested.emit(item, analysis, tag)
-            
-            
+
+        if not self.is_cancelled:
+            self.progress.emit(100, "Finished!")
+
         self.finished.emit()
 
     def cancel(self):
@@ -216,6 +253,7 @@ class FirewallTestsTab(QWidget):
 
     def _run_selected_test(self):
         selected_items = self.tree.selectedItems()
+
         if not selected_items:
             return
 
@@ -233,6 +271,7 @@ class FirewallTestsTab(QWidget):
                 popup = LoadingBar(title="Wait", message="Adding ports on hosts", time=3000)
                 popup.exec_()
 
+        self._reset_items_appearance(selected_items)
         self.tree.clearSelection()
         self.progress_dialog = DraggableDialog("Running tests", "Cancel", 0, 100, self)
         self.progress_dialog.setWindowTitle("Processing tests")
@@ -286,7 +325,15 @@ class FirewallTestsTab(QWidget):
     #     local_path = self.config.get("server_ports_file")
     #     return self.container_manager.update_host_ports(container_id, ports_on_host, local_path)
 
-    
+    def _reset_items_appearance(self, items):
+        """Resets the background color and result columns of the given test items."""
+        for item in items:
+            item.setText(8, "-")
+            item.setText(9, "")
+            item.setText(10, "")
+            for col in range(item.columnCount()):
+                item.setBackground(col, QBrush(Qt.NoBrush))
+
     def _paint_test_result(self, item, analysis_dict, tag, clear_selection=True):
         print(f"\nResult: {analysis_dict['result']}")
         print(f"Container ID: {item.text(1)}")
@@ -405,7 +452,7 @@ class FirewallTestsTab(QWidget):
                 popup = LoadingBar(title="Wait", message=f"Adding port on hosts", time=3000)
                 popup.exec_()
             
-        
+        self._reset_items_appearance(tests_to_run)
         self.tree.clearSelection()
         self.progress_dialog = DraggableDialog("Running tests", "Cancel", 0, 100, self)
         self.progress_dialog.setWindowTitle("Processing tests")
@@ -720,96 +767,121 @@ class FirewallTestsTab(QWidget):
             self._load_from_file()
 
     def _load_from_file(self):
-        if not self.save_file_path or not os.path.exists(self.save_file_path):
-            QMessageBox.warning(self, "Error", "Could not find load file.")
-            return
+            if not self.save_file_path or not os.path.exists(self.save_file_path):
+                QMessageBox.warning(self, "Error", "Could not find load file.")
+                return
 
-        reply = QMessageBox.question(self, "Load testd", 
-            "This action will clear all current tests in the table. Do you want to continue?",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if reply == QMessageBox.No:
-            return
+            reply = QMessageBox.question(self, "Load testd",
+                "This action will clear all current tests in the table. Do you want to continue?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if reply == QMessageBox.No:
+                return
 
-        try:
-            with open(self.save_file_path, "r", encoding="utf-8") as f:
-                tests_data = json.load(f)
+            try:
+                with open(self.save_file_path, "r", encoding="utf-8") as f:
+                    tests_data = json.load(f)
 
-            self.tree.clear()
-            replacements = {}
-            total_tests = len(tests_data)
-            was_aborted = False
+                self.tree.clear()
+                replacements = {}
+                total_tests = len(tests_data)
+                was_aborted = False
 
-            def resolve_host(hostname, current_idx):
-                if not hostname: return "", ""
+                def extract_explicit_ip(text):
+                    text = text.strip()
+                    match = re.search(r'\((\d{1,3}(?:\.\d{1,3}){3})\)', text)
+                    if match:
+                        return match.group(1)
+                    if re.match(r'^\d{1,3}(?:\.\d{1,3}){3}$', text):
+                        return text
+                    return None
 
-                new_id, new_display_text = self._find_container_data_by_hostname(hostname)
-                if new_id:
-                    return new_id, new_display_text
+                def resolve_host(hostname, current_idx):
+                    if not hostname:
+                        return "", ""
 
-                if hostname in replacements:
-                    return replacements[hostname]
+                    new_id, new_display_text = self._find_container_data_by_hostname(hostname)
+                    if new_id:
+                        return new_id, new_display_text
 
-                user_id, user_text, action = self._ask_user_for_source_host(
-                        src_hostname, current_idx=i+1, total_count=total_tests
+                    if hostname in replacements:
+                        return replacements[hostname]
+
+                    user_id, user_text, action = self._ask_user_for_source_host(
+                        hostname, current_idx=current_idx, total_count=total_tests
                     )
 
-                if action == 'abort':
-                    raise StopIteration("Aborted")
-                elif action == 'update':
-                    replacements[hostname] = (user_id, user_text)
-                    return user_id, user_text
-                
+                    if action == 'abort':
+                        raise StopIteration("Aborted")
+                    elif action == 'update':
+                        replacements[hostname] = (user_id, user_text)
+                        return user_id, user_text
+                    else:
+                        replacements[hostname] = (None, None)
+                        return None, None
+
+                for i, test in enumerate(tests_data):
+                    try:
+                        src_orig_text = test.get("Source", test.get("Origem", ""))
+                        src_explicit_ip = extract_explicit_ip(src_orig_text)
+                        src_hostname = test.get("src_hostname_only")
+                        if not src_hostname:
+                            src_hostname = self._extract_hostname_from_combo_text(src_orig_text)
+
+                        dst_orig_text = test.get("Destination", test.get("Destino", ""))
+                        dst_explicit_ip = extract_explicit_ip(dst_orig_text)
+                        is_dst_raw_ip = bool(re.match(r'^\d{1,3}(?:\.\d{1,3}){3}$', dst_orig_text.strip()))
+                        dst_hostname = "" if is_dst_raw_ip else self._extract_hostname_from_combo_text(dst_orig_text)
+
+                        final_src_id, final_src_text = resolve_host(src_hostname, i + 1)
+                        if final_src_id is None and src_hostname in replacements:
+                            continue
+
+                        # Preserva o IP original do JSON no Source (ex: "client1 (10.0.0.5)")
+                        if final_src_text and src_explicit_ip:
+                            resolved_src_name = self._extract_hostname_from_combo_text(final_src_text)
+                            final_src_text = f"{resolved_src_name} ({src_explicit_ip})"
+
+                        if is_dst_raw_ip:
+                            final_dst_text = dst_orig_text.strip()
+                        else:
+                            final_dst_id, final_dst_text = resolve_host(dst_hostname, i + 1)
+                            if not final_dst_text:
+                                final_dst_text = dst_orig_text
+                            elif dst_explicit_ip:
+                                resolved_dst_name = self._extract_hostname_from_combo_text(final_dst_text)
+                                final_dst_text = f"{resolved_dst_name} ({dst_explicit_ip})"
+
+                        protocol = test.get("Protocol", test.get("Protocolo", ""))
+                        src_port = test.get("Src Port", test.get("P. Origem", ""))
+                        dst_port = test.get("Dst Port", test.get("P. Destino", ""))
+                        expected = test.get("Expected", test.get("Esperado", ""))
+
+                        values = [
+                            test.get("#", ""),
+                            final_src_id,
+                            final_src_text,
+                            final_dst_text,
+                            protocol,
+                            src_port,
+                            dst_port,
+                            expected,
+                            "-", "", ""
+                        ]
+                        self.tree.addTopLevelItem(QTreeWidgetItem(values))
+
+                    except StopIteration:
+                        was_aborted = True
+                        break
+
+                if was_aborted:
+                    QMessageBox.information(self, "Canceled", "Import canceled by the user.")
                 else:
-                    replacements[hostname] = (None, None)
-                    return None, None
+                    self._renumber_tests()
+                    self._set_buttons_normal_state()
+                    QMessageBox.information(self, "Success", "Tests loaded and synchronized.")
 
-            for i, test in enumerate(tests_data):
-                try:
-                    src_orig_text = test.get("Source", test.get("Origem", ""))
-                    src_hostname = test.get("src_hostname_only")
-                    if not src_hostname: 
-                        src_hostname = self._extract_hostname_from_combo_text(src_orig_text)
-                    
-                    dst_orig_text = test.get("Destination", test.get("Destino", ""))
-                    dst_hostname = self._extract_hostname_from_combo_text(dst_orig_text)
-
-                    final_src_id, final_src_text = resolve_host(src_hostname, i+1)
-                    if final_src_id is None and src_hostname in replacements: continue
-                    
-                    final_dst_id, final_dst_text = resolve_host(dst_hostname, i+1)
-                    if not final_dst_text: final_dst_text = dst_orig_text
-
-                    protocol = test.get("Protocol", test.get("Protocolo", ""))
-                    src_port = test.get("Src Port", test.get("P. Origem", ""))
-                    dst_port = test.get("Dst Port", test.get("P. Destino", ""))
-                    expected = test.get("Expected", test.get("Esperado", ""))
-
-                    values = [
-                        test.get("#", ""), 
-                        final_src_id, 
-                        final_src_text, 
-                        final_dst_text,
-                        protocol, 
-                        src_port, 
-                        dst_port, 
-                        expected,
-                        "-", "", ""
-                    ]
-                    self.tree.addTopLevelItem(QTreeWidgetItem(values))
-
-                except StopIteration:
-                    was_aborted = True
-                    break
-
-            if was_aborted:
-                QMessageBox.information(self, "Canceled", "Import canceled by the user.")
-            else:
-                self._renumber_tests()
-                self._set_buttons_normal_state()
-                QMessageBox.information(self, "Success", "Tests loaded and synchronized.")
-
-        except (IOError, json.JSONDecodeError) as e:
-            QMessageBox.critical(self, "Error", f"Could not load the file:\n{e}")
+            except (IOError, json.JSONDecodeError) as e:
+                QMessageBox.critical(self, "Error", f"Could not load the file:\n{e}")
             
     def _clear_selection_and_reset_buttons(self):
         self.tree.clearSelection()

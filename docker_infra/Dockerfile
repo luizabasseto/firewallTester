@@ -4,6 +4,7 @@ FROM python:3.10-slim
 
 LABEL maintainer="Luiz Arthur <luizsantos@utfpr.edu.br>"
 
+# Instalação das dependências e do git
 RUN apt update && apt install -y \
     iptables \
     tcpdump \
@@ -23,18 +24,26 @@ RUN apt update && apt install -y \
     libxcb-xinerama0 \
     libxcb-cursor0 \
     libx11-xcb1 \
+    git \
     && rm -rf /var/lib/apt/lists/*
 
-#COPY . /app
-#WORKDIR /app
-COPY . /firewallTester/
-WORKDIR /firewallTester/
+WORKDIR /firewallTester
 
-RUN echo 4 > VERSION
-#COPY requirements.txt .
+# Download exclusivo do diretório docker_infra usando git sparse-checkout
+RUN git init . \
+    && git remote add origin https://github.com/luizabasseto/firewallTester.git \
+    && git config core.sparseCheckout true \
+    && echo "docker_infra/" > .git/info/sparse-checkout \
+    && git pull --depth=1 origin main \
+    && mv docker_infra/* . \
+    && rm -rf docker_infra .git
+
+RUN echo 5 > VERSION
+
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY etc/firewall.sh /etc/
-COPY etc/reset_firewall.sh /etc/
+# Copia os scripts para o /etc/ (se eles já estiverem dentro da pasta baixada)
+RUN cp etc/firewall.sh /etc/ \
+    && cp etc/reset_firewall.sh /etc/
 
 CMD ["/bin/bash"]

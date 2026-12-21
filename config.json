@@ -9,7 +9,7 @@
     "timeout_s": 1800,
     "think": { "gpt-oss:120b": "high" }
   },
-  "modelos_disponiveis": {
+  "available_models": {
     "claude-opus-5-5": "Anthropic Claude Opus 5.5 (Máximo raciocínio e capacidade)",
     "claude-3-7-sonnet": "Anthropic Claude 3.7 Sonnet (Excelente raciocínio e velocidade)",
     "claude-3-5-sonnet": "Anthropic Claude 3.5 Sonnet",

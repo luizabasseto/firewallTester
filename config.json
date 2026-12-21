@@ -1,0 +1,22 @@
+{
+  "modelo_padrao": "qwen3-coder:30b",
+  "temperature": 0.1,
+  "max_tokens": 8192,
+  "ollama": {
+    "base_url": "http://127.0.0.1:11436",
+    "num_ctx": 32768,
+    "num_predict": 16384,
+    "timeout_s": 1800,
+    "think": { "gpt-oss:120b": "high" }
+  },
+  "modelos_disponiveis": {
+    "claude-opus-5-5": "Anthropic Claude Opus 5.5 (Máximo raciocínio e capacidade)",
+    "claude-3-7-sonnet": "Anthropic Claude 3.7 Sonnet (Excelente raciocínio e velocidade)",
+    "claude-3-5-sonnet": "Anthropic Claude 3.5 Sonnet",
+    "gemini-2.5-flash": "Google Gemini 2.5 Flash (Estável / Recomendado)",
+    "gemini-3.8-flash": "Google Gemini 3.8 Flash (Sujeito a alta demanda)",
+    "gpt-oss:120b": "Ollama - pesado, raciocínio",
+    "qwen3-coder:30b": "Ollama - médio, código",
+    "qwen3.5:9b": "Ollama - leve, didático"
+  }
+}

@@ -16,6 +16,7 @@ from PyQt5.QtGui import QColor, QBrush
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QEvent
 import time
 from .widgets.loading_bar import LoadingBar
+from IA.gerar_ia import gerar_testes_com_ia
 import re
 
 class TestWorker(QObject):
@@ -236,6 +237,8 @@ class FirewallTestsTab(QWidget):
         file_buttons_layout.addWidget(self.btn_save)
         file_buttons_layout.addWidget(self.btn_save_as)
         file_buttons_layout.addWidget(self.btn_load)
+        self.btn_ia = QPushButton("Gerar testes com IA")
+        file_buttons_layout.addWidget(self.btn_ia)
         file_buttons_layout.addStretch(1)
 
         self.btn_add.clicked.connect(self._add_test)
@@ -249,6 +252,7 @@ class FirewallTestsTab(QWidget):
         self.btn_save.clicked.connect(self._save_tests)
         self.btn_save_as.clicked.connect(self._save_tests_as)
         self.btn_load.clicked.connect(self._open_tests)
+        self.btn_ia.clicked.connect(lambda: gerar_testes_com_ia(self))
         
 
     def _run_selected_test(self):

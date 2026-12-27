@@ -142,7 +142,7 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(self.config)
         self.help_tab = HelpTab()
         self.about_tab = AboutTab()
-        self.workspace_tab =  WorkspaceTab()
+        self.workspace_tab = WorkspaceTab(self.firewall_rules_tab, self.tests_tab, hosts_for_combobox, all_hosts_data,self.config)
 
         self.tab_widget.addTab(self.workspace_tab, "Workspace Tab")
         self.tab_widget.addTab(self.tests_tab, "Firewall Tests")

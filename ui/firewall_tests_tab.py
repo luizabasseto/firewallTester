@@ -11,12 +11,13 @@ import os
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QGroupBox, QGridLayout, QLineEdit,
     QRadioButton, QTreeWidget, QTreeWidgetItem,
-    QAbstractItemView, QProgressDialog, QMessageBox, QFileDialog, QDialog)
+    QAbstractItemView, QProgressDialog, QMessageBox, QFileDialog, QDialog, QMenu)
 from PyQt5.QtGui import QColor, QBrush
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject, QEvent
 import time
 from .widgets.loading_bar import LoadingBar
 from AI.generator_AI import generate_tests
+from .widgets.details_of_test import show_test_details
 import re
 
 class TestWorker(QObject):
@@ -185,6 +186,7 @@ class FirewallTestsTab(QWidget):
         self.btn_edit = QPushButton("Edit")
         self.btn_del = QPushButton("Delete")
         self.btn_del_all = QPushButton("Delete all")
+        self.btn_details = QPushButton("Details")
         self.btn_test = QPushButton("Test selected")
         self.btn_test_all = QPushButton("Test all")
 
@@ -196,6 +198,7 @@ class FirewallTestsTab(QWidget):
         buttons_layout.addWidget(self.btn_test)
         buttons_layout.addWidget(self.btn_test_all)
         buttons_layout.addStretch(1)
+        buttons_layout.addWidget(self.btn_details)
 
         self.tree = QTreeWidget()
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -245,8 +248,11 @@ class FirewallTestsTab(QWidget):
         self.btn_edit.clicked.connect(self._edit_test)
         self.btn_del_all.clicked.connect(self._delete_all_test)
         self.btn_del.clicked.connect(self._delete_test)
+        self.btn_details.clicked.connect(self._show_test_details)
         self.btn_test.clicked.connect(self._run_selected_test)
         self.btn_test_all.clicked.connect(self._run_all_tests)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.itemSelectionChanged.connect(self._on_item_selected)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.btn_save.clicked.connect(self._save_tests)
@@ -254,6 +260,30 @@ class FirewallTestsTab(QWidget):
         self.btn_load.clicked.connect(self._open_tests)
         self.btn_ai.clicked.connect(lambda: generate_tests(self))
         
+
+    def _show_context_menu(self, position):
+        """Right-click menu on a test: view its details or edit it."""
+        item = self.tree.itemAt(position)
+        if item is None or self.is_editing:
+            return
+        # Act on the test under the cursor only, even if several were selected
+        self.tree.clearSelection()
+        item.setSelected(True)
+
+        menu = QMenu(self)
+        action_details = menu.addAction("View details")
+        action_edit = menu.addAction("Edit")
+        chosen = menu.exec_(self.tree.viewport().mapToGlobal(position))
+        if chosen == action_details:
+            self._show_test_details()
+        elif chosen == action_edit:
+            self._edit_test()
+
+    def _show_test_details(self):
+        """Opens a window with all the details of the selected test."""
+        selected_items = self.tree.selectedItems()
+        if len(selected_items) == 1:
+            show_test_details(self, selected_items[0], self.header_labels)
 
     def _run_selected_test(self):
         selected_items = self.tree.selectedItems()
@@ -629,6 +659,7 @@ class FirewallTestsTab(QWidget):
         self.btn_del_all.setEnabled(True)
         self.btn_del.setEnabled(True)
         self.btn_test.setEnabled(True)
+        self.btn_details.setEnabled(len(selected_items) == 1)
 
     def _validate_inputs(self):
         try:
@@ -664,6 +695,7 @@ class FirewallTestsTab(QWidget):
         self.btn_edit.setEnabled(False)
         self.btn_del_all.setEnabled(True)
         self.btn_del.setEnabled(False)
+        self.btn_details.setEnabled(False)
         self.btn_test.setEnabled(False)
         self.btn_test_all.setEnabled(self.tree.topLevelItemCount() > 0)
         

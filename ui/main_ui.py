@@ -24,6 +24,7 @@ from .settings_tab import SettingsTab
 from .help_tab import HelpTab
 from .about_tab import AboutTab
 from .widgets.header import Header
+from .workspace_tab import WorkspaceTab
 
 
 #!/usr/bin/env python
@@ -81,6 +82,7 @@ class MainWindow(QMainWindow):
         self.settings_tab = None
         self.help_tab = None
         self.about_tab = None
+        self.workspace_tab = None
 
         self._setup_ui()
 
@@ -140,7 +142,9 @@ class MainWindow(QMainWindow):
         self.settings_tab = SettingsTab(self.config)
         self.help_tab = HelpTab()
         self.about_tab = AboutTab()
+        self.workspace_tab =  WorkspaceTab()
 
+        self.tab_widget.addTab(self.workspace_tab, "Workspace Tab")
         self.tab_widget.addTab(self.tests_tab, "Firewall Tests")
         self.tab_widget.addTab(self.firewall_rules_tab, "Firewall Rules")
         self.tab_widget.addTab(self.hosts_tab, "Hosts")

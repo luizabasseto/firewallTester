@@ -18,7 +18,6 @@ RESULT_FAIL = {"fail", "failed", "error"}
 
 MODEL_MAP = {
     "claude-opus-5-5": "claude-opus-5-5",
-    "claude-3-7-sonnet": "claude-3-7-sonnet-20250219",
     "claude-3-5-sonnet": "claude-3-5-sonnet-20241022",
     "gemini-2.5-flash": "gemini-2.5-flash",
     "gemini-3.8-flash": "gemini-3.8-flash",

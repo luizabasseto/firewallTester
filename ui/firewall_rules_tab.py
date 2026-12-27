@@ -110,8 +110,8 @@ class FirewallRulesTab(QWidget):
         editor_toolbar.addWidget(btn_undo)
         editor_toolbar.addWidget(btn_redo)
         editor_toolbar.addWidget(btn_select_all)
-        editor_toolbar.addWidget(btn_zoom_in)
         editor_toolbar.addWidget(btn_zoom_out)
+        editor_toolbar.addWidget(btn_zoom_in)
         editor_toolbar.addWidget(btn_expand)
         
         editor_toolbar.addStretch(1)

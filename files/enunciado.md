@@ -9,7 +9,7 @@
 Configure o iptables no firewall-1 para o trafego que atravessa o firewall:
 1. A politica padrao deve ser bloquear tudo.
 2. Respostas de conexoes ja estabelecidas devem ser permitidas.
-3. host-1 pode acessar no host-2: HTTP (TCP 80), HTTPS (TCP 443) e DNS (UDP 53).
+3. host-1 pode acessar no host-2: HTTPS (TCP 443) e DNS (UDP 53).
 4. host-1 pode fazer ping no host-2.
 5. host-2 nao pode iniciar nenhuma conexao nem fazer ping para o host-1.
 6. Todo o restante, como SSH (TCP 22) e Telnet (TCP 23), deve ser bloqueado.

@@ -1,18 +1,14 @@
-import argparse
 import csv
 import json
 import os
 import re
-import subprocess
-import sys
-import tempfile
 import time
 import uuid
 from datetime import datetime
 
 import requests
 
-PROMPT_VERSION = "v2"  # change it when the prompts change, to compare runs from different versions
+PROMPT_VERSION = "v2" 
 CSV_PATH = "run_metrics.csv"
 OUTPUT_DIR = "outputs"
 MAX_RETRIES = 3
@@ -31,15 +27,13 @@ MODEL_MAP = {
 FIELDS = [
     # identification and parameters
     "timestamp", "run_id", "prompt_version", "repetition", "model", "provider", "api_model",
-    "option", "sub_option", "scenario", "statement", "temperature", "num_ctx", "max_tokens",
+    "option", "scenario", "statement", "temperature", "num_ctx", "max_tokens",
     # performance
     "total_time_s", "generation_time_s", "load_s", "tokens_in", "tokens_out", "tokens_per_s",
     "attempts", "error",
     # quality - option 1 (comparison with the answer key)
     "valid_json", "schema_ok", "n_generated", "n_answer_key", "coverage", "precision",
     "expected_accuracy", "wrongly_allowed",
-    # quality - option 2
-    "ai_percentage", "script_generated", "sh_syntax_ok", "used_variables", "n_iptables_rules",
     # ground truth (filled in later with --register)
     "tests_total", "tests_passed", "real_pass_rate", "human_score",
     "output_file",
@@ -66,8 +60,7 @@ NOT_PROVIDED = "Not provided/Empty."
 
 def load_config(config_path="config.json"):
     if not os.path.exists(config_path):
-        print(f"[ERROR] Configuration file '{config_path}' not found.")
-        sys.exit(1)
+        raise FileNotFoundError(f"Configuration file '{config_path}' not found.")
     with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -77,6 +70,54 @@ def read_optional_file(path):
         with open(path, "r", encoding="utf-8") as f:
             return f.read()
     return NOT_PROVIDED
+
+
+def _odt_text(path):
+    """Extracts the text of an .odt file (a zip with content.xml), without extra libraries."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+    ns = "{urn:oasis:names:tc:opendocument:xmlns:text:1.0}"
+
+    def walk(node):
+        out = node.text or ""
+        for child in node:
+            if child.tag == ns + "line-break":
+                out += "\n"
+            elif child.tag == ns + "tab":
+                out += "\t"
+            elif child.tag == ns + "s":
+                out += " " * int(child.get(ns + "c", "1"))
+            else:
+                out += walk(child)
+            out += child.tail or ""
+        return out
+
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("content.xml"))
+    return "\n".join(walk(e) for e in root.iter() if e.tag in (ns + "p", ns + "h"))
+
+
+def _pdf_text(path):
+    try:
+        from pypdf import PdfReader
+    except ImportError as e:
+        raise ImportError("Reading PDF files requires pypdf: pip install pypdf") from e
+    text = "\n".join(page.extract_text() or "" for page in PdfReader(path).pages)
+    if not text.strip():
+        raise ValueError("No text found in the PDF (it may be a scanned image). "
+                         "Use a PDF with selectable text, or an .odt/.txt file.")
+    return text
+
+
+def read_statement(path):
+    """Reads the activity statement from a .txt, .md, .pdf or .odt file."""
+    extension = os.path.splitext(path)[1].lower()
+    if extension == ".pdf":
+        return _pdf_text(path)
+    if extension == ".odt":
+        return _odt_text(path)
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
 
 
 def load_env(path=".env"):
@@ -301,45 +342,42 @@ def _normalize_endpoint(value):
 
 
 def _test_key(test):
+    protocol = str(test.get("Protocol", "")).upper().strip()
+    # ICMP has no port: ignore it, because the AI may write 0, 1 or 80 there
+    port = "" if protocol == "ICMP" else str(test.get("Dst Port", "*")).strip()
     return (
         _normalize_endpoint(test.get("Source", "")),
         _normalize_endpoint(test.get("Destination", "")),
-        str(test.get("Protocol", "")).upper().strip(),
-        str(test.get("Dst Port", "*")).strip(),
+        protocol,
+        port,
     )
 
 
+def describe_test(key):
+    src, dst, protocol, port = key
+    return f"{src} -> {dst}  {protocol}" + (f"/{port}" if port else "")
+
+
 def compare_with_answer_key(generated, answer_key):
+    """Compares generated tests with the answer key (both lists of firewalltester tests)."""
     key = {_test_key(t): str(t.get("Expected", "")).lower() for t in answer_key}
     gen = {_test_key(t): str(t.get("Expected", "")).lower() for t in generated}
     common = set(key) & set(gen)
     hits = sum(1 for k in common if key[k] == gen[k])
-    wrongly_allowed = sum(1 for k in common if gen[k] == "allowed" and key[k] == "blocked")
+    wrongly_allowed = sorted(k for k in common if gen[k] == "allowed" and key[k] == "blocked")
+    wrong_expected = sorted(k for k in common if key[k] != gen[k])
     return {
         "n_answer_key": len(key),
         "n_generated": len(gen),
         "coverage": round(len(common) / len(key), 3) if key else "",      # recall
         "precision": round(len(common) / len(gen), 3) if gen else "",
         "expected_accuracy": round(hits / len(common), 3) if common else "",
-        "wrongly_allowed": wrongly_allowed,
+        "wrongly_allowed": len(wrongly_allowed),
+        "missing": sorted(set(key) - set(gen)),
+        "extra": sorted(set(gen) - set(key)),
+        "wrong_expected": wrong_expected,
+        "wrongly_allowed_tests": wrongly_allowed,
     }
-
-
-def analyze_script(script):
-    info = {
-        "used_variables": bool(re.search(r"\$\{?[A-Za-z_]", script)),
-        "n_iptables_rules": len(re.findall(r"^\s*iptables\s", script, flags=re.MULTILINE)),
-        "sh_syntax_ok": "",
-    }
-    try:
-        with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tmp:
-            tmp.write(script)
-            path = tmp.name
-        info["sh_syntax_ok"] = subprocess.run(["bash", "-n", path], capture_output=True).returncode == 0
-        os.remove(path)
-    except Exception:
-        pass
-    return info
 
 
 def load_json_list(path):
@@ -356,6 +394,7 @@ def load_json_list(path):
 # ----------------------------------------------------------------------------
 # Option 1: generate tests
 # ----------------------------------------------------------------------------
+
 def generate_tests_option(config, model_key, scenario, statement, existing_tests, answer_key, base):
     system_prompt = f"""You are a cybersecurity expert and an author of automated firewall tests.
 Your mission is to analyze the network scenario (JSON) and the activity statement to generate a complete list of tests in the format expected by the 'firewalltester' program.
@@ -393,9 +432,10 @@ EXISTING TESTS (for reference/to avoid duplicates):
 """
     text, m = call_ai(config, model_key, system_prompt, user_prompt)
     row = {**base, **m, "valid_json": False}
+    comparison = None
     if text is None:
         write_csv_row(row)
-        return None
+        return None, None
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
     out_file = output_path("test", model_key, "json")
@@ -410,7 +450,8 @@ EXISTING TESTS (for reference/to avoid duplicates):
             row["schema_ok"] = all(isinstance(t, dict) and REQUIRED_SCHEMA <= set(t) for t in data)
             row["n_generated"] = len(data)
             if answer_key:
-                row.update(compare_with_answer_key(data, answer_key))
+                comparison = compare_with_answer_key(data, answer_key)
+                row.update(comparison)
         else:
             row["schema_ok"] = False
     except Exception as e:
@@ -419,81 +460,7 @@ EXISTING TESTS (for reference/to avoid duplicates):
             f.write(text)
     row["output_file"] = out_file
     write_csv_row(row)
-    return out_file if row.get("schema_ok") else None
-
-
-# ----------------------------------------------------------------------------
-# Option 2: evaluate rules
-# ----------------------------------------------------------------------------
-def evaluate_rules_option(config, model_key, scenario, statement, rules_sh, sub_option, base):
-    system_prompt = """You are a cybersecurity firewall teacher and auditor.
-Your task is to evaluate the firewall rules sent by the student (.sh) by comparing them with the activity statement and the network topology.
-
-If the 'FIREWALL RULES IMPLEMENTED BY THE STUDENT' field is 'Not provided/Empty.', give 0% and explain that the student sent no rules.
-
-You must answer exactly with the following topic structure:
-1. COMPLIANCE PERCENTAGE: [Calculate from 0% to 100% how much the current rules meet the requirements].
-2. DETAILED ANALYSIS: List what is correct and what is missing/incorrect compared with the statement.
-"""
-    if sub_option == "a":
-        system_prompt += "\n3. IMPROVEMENT SUGGESTIONS: Only explain in text which rules or situations still need to be handled (do NOT provide a ready-made .sh script)."
-    else:
-        system_prompt += """\n3. IMPROVEMENT SUGGESTIONS: Explain in text what should be done.
-4. RECOMMENDED SCRIPT (.SH): You MUST generate a complete and working shell script (.sh) code block that fully satisfies the STATEMENT and the NETWORK SCENARIO. If the student provided no script, CREATE THE COMPLETE SCRIPT FROM SCRATCH based exclusively on the STATEMENT.
-
-CRITICAL RULE FOR THE SCRIPT (.SH):
-- NEVER use variables in the script! ($IPT, $IF_WAN, $HOST1, $LAN1, etc. are forbidden).
-- All commands MUST be written in raw, direct (literal) form.
-- MANDATORY rule format example:
-  Replace: $IPT -A FORWARD -s $HOST1 -d $HOST3 -p tcp --dport 443 -j ACCEPT
-  With: iptables -A FORWARD -s 10.1.0.1 -d 172.16.2.3 -p tcp --dport 443 -j ACCEPT
-  Write all IPs, masks, ports, network interfaces (eth0, eth1, eth2, etc.) and the 'iptables' command itself directly on the line of code."""
-
-    user_prompt = f"""
-NETWORK SCENARIO:
-{scenario}
-
-ACTIVITY STATEMENT:
-{statement}
-
-FIREWALL RULES IMPLEMENTED BY THE STUDENT (.sh):
-{rules_sh}
-"""
-    text, m = call_ai(config, model_key, system_prompt, user_prompt)
-    row = {**base, **m, "script_generated": False}
-    if text is None:
-        write_csv_row(row)
-        return
-
-    print("\n" + "=" * 50)
-    print("AI EVALUATION OF THE FIREWALL RULES")
-    print("=" * 50)
-    print(text)
-    print("=" * 50)
-
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
-    txt_file = output_path("evaluation", model_key, "txt")
-    with open(txt_file, "w", encoding="utf-8") as f:
-        f.write(text)
-    row["output_file"] = txt_file
-
-    percentage = re.search(r"PERCENTAGE[^\d]{0,60}(\d{1,3})\s*%", text, flags=re.IGNORECASE)
-    if percentage:
-        row["ai_percentage"] = int(percentage.group(1))
-
-    if sub_option == "b":
-        match = re.search(r"```(?:bash|sh)\n(.*?)```", text, re.DOTALL)
-        if match:
-            script = match.group(1)
-            sh_file = output_path("rules", model_key, "sh")
-            with open(sh_file, "w", encoding="utf-8") as f:
-                f.write(script)
-            os.chmod(sh_file, 0o755)
-            print(f"\n[SUCCESS] Script saved to '{sh_file}' (run_id: {base['run_id']})")
-            row["script_generated"] = True
-            row.update(analyze_script(script))
-            row["output_file"] = sh_file
-    write_csv_row(row)
+    return (out_file if row.get("schema_ok") else None), comparison
 
 
 # ----------------------------------------------------------------------------
@@ -521,102 +488,3 @@ def register_result(run_id, results_path, score):
         fields["human_score"] = score
     if update_csv_row(run_id, fields):
         print(f"[SUCCESS] {run_id}: {passed}/{total} tests passed ({fields['real_pass_rate']}).")
-
-
-# ----------------------------------------------------------------------------
-# Main
-# ----------------------------------------------------------------------------
-def main():
-    p = argparse.ArgumentParser(description="Firewall evaluator with AI + CSV metrics")
-    p.add_argument("--scenario", help="network scenario JSON")
-    p.add_argument("--statement", help="activity statement TXT")
-    p.add_argument("--rules", help=".sh with the student's rules (optional)")
-    p.add_argument("--tests", help="JSON with existing tests (optional)")
-    p.add_argument("--answer-key", help="reference tests JSON (option 1) to compute accuracy")
-    p.add_argument("--config", default="config.json")
-    p.add_argument("--model", help="model key, comma-separated list, or 'all'")
-    p.add_argument("--option", choices=["1", "2"])
-    p.add_argument("--sub", choices=["a", "b"], help="sub-option of option 2")
-    p.add_argument("--repetitions", type=int, default=1, help="repeat each run N times (measures consistency)")
-    p.add_argument("--register", metavar="RUN_ID", help="update the CSV with the real firewalltester result")
-    p.add_argument("--results", help="firewalltester results JSON (with --register)")
-    p.add_argument("--score", type=float, help="optional human score, e.g. 0-10 (with --register)")
-    args = p.parse_args()
-
-    if args.register:
-        if not args.results:
-            p.error("--register requires --results")
-        register_result(args.register, args.results, args.score)
-        return
-
-    if not args.scenario or not args.statement:
-        p.error("--scenario and --statement are required")
-
-    load_env()  # loads the keys from the .env file, if it exists
-    config = load_config(args.config)
-    scenario_text = read_optional_file(args.scenario)
-    statement_text = read_optional_file(args.statement)
-    rules_text = read_optional_file(args.rules)
-    tests_text = read_optional_file(args.tests)
-    answer_key = load_json_list(args.answer_key)
-
-    models = list(config["available_models"].keys())
-
-    if args.model:
-        selected = models if args.model == "all" else [x.strip() for x in args.model.split(",")]
-    else:
-        print("\n--- AVAILABLE AI MODELS ---")
-        for idx, name in enumerate(models, 1):
-            print(f"{idx}. {name} - {config['available_models'][name]}")
-        choice = input(f"\nChoose the model [1-{len(models)}] (Default: 1): ").strip()
-        if choice.isdigit() and 1 <= int(choice) <= len(models):
-            selected = [models[int(choice) - 1]]
-        else:
-            selected = [config.get("default_model", models[0])]
-
-    option = args.option
-    if not option:
-        print("\n--- OPTIONS MENU ---")
-        print("1. Suggest firewall tests (generates a JSON file in the firewalltester format)")
-        print("2. Check whether the student's rules satisfy the statement (%)")
-        option = input("\nChoose an option (1 or 2): ").strip()
-
-    sub = args.sub
-    if option == "2" and not sub:
-        print("\n--- RULE EVALUATION SUB-OPTIONS ---")
-        print("a. Only explanatory text with the percentage and points to improve")
-        print("b. Explanatory text + generate a new .sh file with the rules ready")
-        sub = input("\nChoose the sub-option (a or b): ").strip().lower()
-        if sub not in ("a", "b"):
-            sub = "a"
-
-    if option not in ("1", "2"):
-        print("[ERROR] Invalid option!")
-        sys.exit(1)
-
-    for repetition in range(1, args.repetitions + 1):
-        for model_key in selected:
-            print(f"\n##### {model_key} | repetition {repetition}/{args.repetitions} #####")
-            base = {
-                "timestamp": datetime.now().isoformat(timespec="seconds"),
-                "run_id": new_run_id(),
-                "prompt_version": PROMPT_VERSION,
-                "repetition": repetition,
-                "model": model_key,
-                "option": option,
-                "sub_option": sub if option == "2" else "",
-                "scenario": os.path.basename(args.scenario),
-                "statement": os.path.basename(args.statement),
-            }
-            if option == "1":
-                generate_tests_option(config, model_key, scenario_text, statement_text,
-                                      tests_text, answer_key, base)
-            else:
-                evaluate_rules_option(config, model_key, scenario_text, statement_text,
-                                      rules_text, sub, base)
-
-    print(f"\n[OK] Metrics saved to '{CSV_PATH}'.")
-
-
-if __name__ == "__main__":
-    main()

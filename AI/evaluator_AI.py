@@ -164,16 +164,13 @@ def new_run_id():
     return datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
 
 
-def output_path(kind, model_key, extension):
-    model = re.sub(r"[^A-Za-z0-9.\-]+", "-", model_key).strip("-")
-    date = datetime.now().strftime("%d-%m-%y")
-    base = os.path.join(OUTPUT_DIR, f"{kind}_{date}_{model}")
-    path = f"{base}.{extension}"
-    n = 2
-    while os.path.exists(path):
-        path = f"{base}_{n}.{extension}"
-        n += 1
-    return path
+def slug(text):
+    return re.sub(r"[^\w.\-]+", "-", str(text)).strip("-")
+
+def output_path(kind, model_key, extension, statement, run_id):
+    name = slug(os.path.splitext(os.path.basename(statement))[0])
+    filename = f"{kind}_{name}_{slug(model_key)}_{run_id}.{extension}"
+    return os.path.join(OUTPUT_DIR, filename)
 
 
 # CSV
@@ -356,8 +353,7 @@ def describe_test(key):
     src, dst, protocol, port = key
     return f"{src} -> {dst}  {protocol}" + (f"/{port}" if port else "")
 
-
-def compare_with_answer_key(generated, answer_key):
+def compare_with_answer_key(generated, answer_key, out_file, info):
     """Compares generated tests with the answer key (both lists of firewalltester tests)."""
     key = {_test_key(t): str(t.get("Expected", "")).lower() for t in answer_key}
     gen = {_test_key(t): str(t.get("Expected", "")).lower() for t in generated}
@@ -365,7 +361,7 @@ def compare_with_answer_key(generated, answer_key):
     hits = sum(1 for k in common if key[k] == gen[k])
     wrongly_allowed = sorted(k for k in common if gen[k] == "allowed" and key[k] == "blocked")
     wrong_expected = sorted(k for k in common if key[k] != gen[k])
-    return {
+    compares = {
         "n_answer_key": len(key),
         "n_generated": len(gen),
         "coverage": round(len(common) / len(key), 3) if key else "",      # recall
@@ -377,7 +373,10 @@ def compare_with_answer_key(generated, answer_key):
         "wrong_expected": wrong_expected,
         "wrongly_allowed_tests": wrongly_allowed,
     }
-
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    with open(out_file, "w", encoding="utf-8") as f:
+        json.dump({**info, **compares}, f, indent=4, ensure_ascii=False)
+    return compares
 
 def load_json_list(path):
     if not path or not os.path.exists(path):
@@ -445,18 +444,27 @@ EXISTING TESTS (for reference/to avoid duplicates):
             json.dump(data, f, indent=4, ensure_ascii=False)
         print(f"\n[SUCCESS] Tests saved to '{out_file}'  (run_id: {base['run_id']})")
         row["valid_json"] = True
+        row["schema_ok"] = isinstance(data, list) and all(
+            isinstance(t, dict) and REQUIRED_SCHEMA <= set(t) for t in data
+        )
         if isinstance(data, list):
-            row["schema_ok"] = all(isinstance(t, dict) and REQUIRED_SCHEMA <= set(t) for t in data)
             row["n_generated"] = len(data)
-            if answer_key:
-                comparison = compare_with_answer_key(data, answer_key)
-                row.update(comparison)
-        else:
-            row["schema_ok"] = False
     except Exception as e:
         print(f"\n[WARNING] The AI did not return valid JSON ({e}). Raw answer saved to '{out_file}'.")
         with open(out_file, "w", encoding="utf-8") as f:
             f.write(text)
+
+    if answer_key and row.get("schema_ok"):
+        compare_file = output_path("comparison", model_key, "json", base["statement"], base["run_id"])
+        info = {
+            "run_id": base["run_id"],
+            "statement": base["statement"],
+            "model": model_key,
+            "test_file": os.path.basename(out_file),
+        }
+        comparison = compare_with_answer_key(data, answer_key, compare_file, info)
+        row.update(comparison)
+
     row["output_file"] = out_file
     write_csv_row(row)
     return (out_file if row.get("schema_ok") else None), comparison

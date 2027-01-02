@@ -10,9 +10,60 @@ import os
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
                             QComboBox, QGroupBox, QTextEdit, QCheckBox, QMessageBox,
                             QApplication, QMessageBox, QFileDialog, QPlainTextEdit, QLineEdit, QToolButton)
-from PyQt5.QtGui import QFont, QTextCursor, QIcon
+import re
+from PyQt5.QtGui import QFont, QTextCursor, QIcon, QSyntaxHighlighter, QTextCharFormat, QColor
 from PyQt5.QtCore import Qt
 import pathlib
+
+def _fmt(color, bold=False, italic=False):
+    f = QTextCharFormat()
+    f.setForeground(QColor(color))
+    if bold:
+        f.setFontWeight(QFont.Bold)
+    f.setFontItalic(italic)
+    return f
+
+
+class BashHighlighter(QSyntaxHighlighter):
+    """Syntax highlighting for shell scripts with iptables rules."""
+
+    RULES = [
+        # commands
+        (re.compile(r"(?<![\w-])(iptables|ip6tables|nft|sysctl|ip|modprobe)(?![\w-])"), _fmt("#0057b8", bold=True)),
+        # shell words
+        (re.compile(r"(?<![\w-])(if|then|else|elif|fi|for|in|do|done|while|case|esac|function|exit)(?![\w-])"), _fmt("#7b30a0", bold=True)),
+        # options: -A, -p, --dport
+        (re.compile(r"(?<!\S)--?[A-Za-z][\w-]*"), _fmt("#8a5a00")),
+        # chains
+        (re.compile(r"\b(INPUT|OUTPUT|FORWARD|PREROUTING|POSTROUTING)\b"), _fmt("#007c80", bold=True)),
+        # actions
+        (re.compile(r"\b(ACCEPT|MASQUERADE)\b"), _fmt("#1a7f37", bold=True)),
+        (re.compile(r"\b(DROP|REJECT)\b"), _fmt("#c62828", bold=True)),
+        (re.compile(r"\b(SNAT|DNAT|REDIRECT|LOG)\b"), _fmt("#b35c00", bold=True)),
+        # IPs, with or without mask
+        (re.compile(r"\b\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?\b"), _fmt("#6f42c1")),
+        # variables: $VAR, ${VAR}
+        (re.compile(r"\$\{?\w+\}?"), _fmt("#ad1457")),
+    ]
+
+    BLOCKS = re.compile(
+        r"""(?P<string>"(?:\\.|[^"\\])*"|'[^']*')"""
+        r"""|(?P<comment>(?<!\S)\#.*)"""
+        r"""|(?P<echo>(?<![\w-])echo(?![\w-])(?:"(?:\\.|[^"\\])*"|'[^']*'|[^;&|>\#"'])*)"""
+    )
+    BLOCK_FORMATS = {
+        "string": _fmt("#2e7d32"),
+        "comment": _fmt("#808080", italic=True),
+        "echo": _fmt("#d35400"),
+    }
+
+    def highlightBlock(self, text):
+        for pattern, fmt in self.RULES:
+            for m in pattern.finditer(text):
+                self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+        for m in self.BLOCKS.finditer(text):
+            self.setFormat(m.start(), m.end() - m.start(), self.BLOCK_FORMATS[m.lastgroup])
 
 class FirewallRulesTab(QWidget):
     """A QWidget for managing firewall rules on selected container hosts."""
@@ -123,6 +174,9 @@ class FirewallRulesTab(QWidget):
         
         self.text_editor_rules = QPlainTextEdit()
         self.text_editor_rules.setFont(QFont("Consolas", 11))
+        
+        self.highlighter = BashHighlighter(self.text_editor_rules.document())
+        
         rules_layout.addWidget(self.text_editor_rules)
         editor_buttons_layout = QHBoxLayout()
         self.check_reset_rules = QCheckBox("Reset rules before applying")

@@ -436,7 +436,7 @@ EXISTING TESTS (for reference/to avoid duplicates):
         return None, None
 
     os.makedirs(OUTPUT_DIR, exist_ok=True)
-    out_file = output_path("test", model_key, "json")
+    out_file = output_path("test", model_key, "json", base["statement"], base["run_id"])
     clean_text = text.replace("```json", "").replace("```", "").strip()
     try:
         data = json.loads(clean_text)

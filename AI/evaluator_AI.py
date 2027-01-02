@@ -18,7 +18,7 @@ RESULT_FAIL = {"fail", "failed", "error"}
 
 MODEL_MAP = {
     "claude-opus-5-5": "claude-opus-5-5",
-    "claude-3-5-sonnet": "claude-3-5-sonnet-20241022",
+    "claude-sonnet-5-6": "claude-sonnet-5-6",
     "gemini-2.5-flash": "gemini-2.5-flash",
     "gemini-3.8-flash": "gemini-3.8-flash",
 }
@@ -222,6 +222,7 @@ def _call_anthropic(config, model, system_prompt, user_prompt, m):
     text = "".join(b.text for b in r.content if getattr(b, "type", None) == "text")
     m["tokens_in"] = getattr(r.usage, "input_tokens", "")
     m["tokens_out"] = getattr(r.usage, "output_tokens", "")
+    m["stop_reason"] = r.stop_reason 
     return text or str(r.content)
 
 
@@ -238,6 +239,7 @@ def _call_google(config, model, system_prompt, user_prompt, m):
     if usage:
         m["tokens_in"] = getattr(usage, "prompt_token_count", "")
         m["tokens_out"] = getattr(usage, "candidates_token_count", "")
+        m["stop_reason"] = str(r.candidates[0].finish_reason)
     return r.text
 
 
@@ -275,6 +277,7 @@ def _call_ollama(config, model_key, model, system_prompt, user_prompt, m):
     ns = 1e9
     m["tokens_in"] = data.get("prompt_eval_count", "")
     m["tokens_out"] = data.get("eval_count", "")
+    m["stop_reason"] = data.get("done_reason", "")
     if data.get("eval_duration"):
         m["generation_time_s"] = round(data["eval_duration"] / ns, 2)
         if data.get("eval_count"):
@@ -387,6 +390,22 @@ def load_json_list(path):
         return data if isinstance(data, list) else None
     except Exception:
         return None
+    
+def recover_tests(text):
+    """Returns the complete test objects from a truncated JSON list."""
+    start = text.find("[")
+    if start == -1:
+        return []
+    decoder = json.JSONDecoder()
+    tests, pos = [], start + 1
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n,":
+            pos += 1
+        try:
+            obj, pos = decoder.raw_decode(text, pos)
+        except ValueError:
+            return tests
+        tests.append(obj)
 
 
 # ----------------------------------------------------------------------------
@@ -440,18 +459,26 @@ EXISTING TESTS (for reference/to avoid duplicates):
     clean_text = text.replace("```json", "").replace("```", "").strip()
     try:
         data = json.loads(clean_text)
-        with open(out_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=4, ensure_ascii=False)
-        print(f"\n[SUCCESS] Tests saved to '{out_file}'  (run_id: {base['run_id']})")
         row["valid_json"] = True
-        row["schema_ok"] = isinstance(data, list) and all(
-            isinstance(t, dict) and REQUIRED_SCHEMA <= set(t) for t in data
-        )
-        if isinstance(data, list):
-            row["n_generated"] = len(data)
-    except Exception as e:
-        print(f"\n[WARNING] The AI did not return valid JSON ({e}). Raw answer saved to '{out_file}'.")
-        with open(out_file, "w", encoding="utf-8") as f:
+    except ValueError:
+        data = recover_tests(clean_text)
+        with open(os.path.splitext(out_file)[0] + "_raw.txt", "w", encoding="utf-8") as f:
+            f.write(text)
+        warning = (f"Invalid JSON: {len(data)} tests recovered "
+                   f"(stop_reason: {m.get('stop_reason', '?')})")
+        row["error"] = base["warning"] = warning
+        print(f"\n[WARNING] {warning}")
+
+    row["schema_ok"] = isinstance(data, list) and bool(data) and all(
+        isinstance(t, dict) and REQUIRED_SCHEMA <= set(t) for t in data
+    )
+    if isinstance(data, list):
+        row["n_generated"] = len(data)
+
+    with open(out_file, "w", encoding="utf-8") as f:
+        if data or row["valid_json"]:
+            json.dump(data, f, indent=4, ensure_ascii=False)
+        else:
             f.write(text)
 
     if answer_key and row.get("schema_ok"):

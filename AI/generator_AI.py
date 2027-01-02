@@ -60,6 +60,7 @@ class GeneratorAI(QThread):
         self.hosts, self.statement = hosts, statement
         self.answer_key = answer_key  # list of tests, or None
         self.output_file, self.comparison, self.error = None, None, ""
+        self.warning = ""
 
     def run(self):
         try:
@@ -76,6 +77,7 @@ class GeneratorAI(QThread):
             self.output_file, self.comparison = ai.generate_tests_option(
                 self.config, self.model, build_scenario(self.hosts),
                 ai.read_statement(self.statement), ai.NOT_PROVIDED, self.answer_key, base)
+            self.warning = base.get("warning", "")
             if not self.output_file:
                 self.error = ("The AI failed or did not return tests in the expected format. "
                               f"Check the terminal and the '{ai.OUTPUT_DIR}' folder.")
@@ -162,6 +164,8 @@ def generate_tests(tab):
             return
         tab.save_file_path = worker.output_file
         tab._load_from_file()  # same routine as the "Open tests" button
+        if worker.warning:
+            QMessageBox.warning(tab, "AI", worker.warning)
         if worker.comparison:
             show_comparison(tab, worker.comparison)
 

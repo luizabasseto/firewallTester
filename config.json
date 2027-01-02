@@ -4,9 +4,9 @@
   "max_tokens": 8192,
   "ollama": {
     "base_url": "http://127.0.0.1:11436",
-    "num_ctx": 32768,
-    "num_predict": 16384,
-    "timeout_s": 1800,
+    "num_ctx": 65536,
+    "num_predict": 32768,
+    "timeout_s": 3600,
     "think": { "gpt-oss:120b": "high" }
   },
   "available_models": {
